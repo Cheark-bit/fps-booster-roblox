@@ -1,4 +1,4 @@
---[[ FPS Booster v2 - Leve / Mega patata
+--[[ FPS Booster v3 - Leve / Mega patata / ULTRA
      Solo cambia cosas visuales en TU cliente. No da ventajas en el juego. ]]
 
 if getgenv and getgenv().FPSBoosterLoaded then return end

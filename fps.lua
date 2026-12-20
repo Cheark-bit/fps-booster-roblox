@@ -1,4 +1,4 @@
---[[ FPS Booster v3 - Leve / Mega patata / ULTRA
+--[[ FPS Booster v2 - Leve / Mega patata
      Solo cambia cosas visuales en TU cliente. No da ventajas en el juego. ]]
 
 if getgenv and getgenv().FPSBoosterLoaded then return end
@@ -119,4 +119,286 @@ local function potatoOne(v)
     if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam")
         or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles")
         or v:IsA("Explosion") or v:IsA("Highlight")
-        or v:IsA("Decal") or
+        or v:IsA("Decal") or v:IsA("Texture") or v:IsA("SurfaceAppearance")
+        or v:IsA("PointLight") or v:IsA("SpotLight") or v:IsA("SurfaceLight") then
+        v:Destroy()
+        return
+    end
+
+    if v:IsA("BasePart") then
+        if v:IsA("Terrain") then return end
+
+        -- Decoracion chica, sin colision y sin scripts: se elimina
+        if not v.CanCollide and v.Transparency < 0.95
+            and v.Size.Magnitude < 15 and not isProtectedPart(v) then
+            v:Destroy()
+            return
+        end
+
+        v.Material = Enum.Material.SmoothPlastic
+        v.Reflectance = 0
+        v.CastShadow = false
+        if v:IsA("MeshPart") then
+            v.RenderFidelity = Enum.RenderFidelity.Performance
+            safe(function() v.TextureID = "" end)
+        end
+    end
+end
+
+local function potatoMode()
+    lightMode()
+    applyFlags(POTATO_FLAGS)
+
+    safe(function()
+        local r = settings().Rendering
+        r.QualityLevel = Enum.QualityLevel.Level01
+        r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
+    end)
+
+    -- Iluminacion al minimo
+    safe(function()
+        Lighting.FogEnd = 9e9
+        Lighting.Brightness = 2
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        if sethiddenproperty then
+            sethiddenproperty(Lighting, "Technology", Enum.Technology.Compatibility)
+        end
+    end)
+    for _, v in ipairs(Lighting:GetDescendants()) do
+        if v:IsA("Atmosphere") or v:IsA("Clouds") or v:IsA("PostEffect") then
+            safe(v.Destroy, v)
+        end
+    end
+
+    -- Terreno
+    local t = Workspace:FindFirstChildOfClass("Terrain")
+    if t then
+        safe(function()
+            t.WaterWaveSize = 0
+            t.WaterWaveSpeed = 0
+            t.WaterReflectance = 0
+            t.WaterTransparency = 1
+        end)
+        safe(function()
+            if sethiddenproperty then sethiddenproperty(t, "Decoration", false)
+            else t.Decoration = false end
+        end)
+    end
+
+    -- Recorre el mapa en tandas para no colgar el celular
+    task.spawn(function()
+        local n = 0
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v.Parent then safe(potatoOne, v) end
+            n += 1
+            if n % 250 == 0 then task.wait() end
+        end
+    end)
+
+    -- Lo que aparezca despues tambien se optimiza
+    Workspace.DescendantAdded:Connect(function(v)
+        task.defer(function()
+            if v.Parent then safe(potatoOne, v) end
+        end)
+    end)
+
+    -- Otros jugadores: sin accesorios ni ropa (el tuyo no se toca)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then
+            stripOtherPlayer(p.Character)
+            p.CharacterAdded:Connect(stripOtherPlayer)
+        end
+    end
+    Players.PlayerAdded:Connect(function(p)
+        p.CharacterAdded:Connect(stripOtherPlayer)
+    end)
+end
+
+-- ========= MODO ULTRA (extremo) =========
+local ULTRA_FLAGS = {
+    FIntDebugForceMSAASamples = 0,
+    DFFlagDebugPauseVoxelizer = "True",
+    FIntRenderMaxShadowAtlasUsageBeforeDownscale = 0,
+}
+
+local CULL_DIST = 160      -- las piezas mas lejos que esto se ocultan
+local PLAYER_CULL_DIST = 120
+
+local function ultraMode()
+    potatoMode()
+    applyFlags(ULTRA_FLAGS)
+    safe(function() settings().Physics.AllowSleep = true end)
+
+    -- 1) Borrado mas fuerte de decoracion (sin colision, sin scripts, hasta tamano medio)
+    task.spawn(function()
+        local n = 0
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            if v:IsA("BasePart") and v.Parent and not v:IsA("Terrain")
+                and not inCharacter(v) and not v.CanCollide
+                and v.Transparency < 0.95 and v.Size.Magnitude < 40
+                and not isProtectedPart(v) then
+                safe(v.Destroy, v)
+            end
+            n += 1
+            if n % 250 == 0 then task.wait() end
+        end
+    end)
+
+    -- 2) Ocultar lo que esta lejos de la camara (solo visual, la colision sigue igual)
+    local cache = {}
+    local function track(v)
+        if v:IsA("BasePart") and not v:IsA("Terrain")
+            and v.Size.Magnitude <= 60 and not inCharacter(v) then
+            cache[v] = true
+        end
+    end
+    task.spawn(function()
+        local n = 0
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            safe(track, v)
+            n += 1
+            if n % 300 == 0 then task.wait() end
+        end
+    end)
+    Workspace.DescendantAdded:Connect(function(v)
+        task.defer(function() safe(track, v) end)
+    end)
+
+    task.spawn(function()
+        while true do
+            local cam = Workspace.CurrentCamera
+            if cam then
+                local pos = cam.CFrame.Position
+                local n = 0
+                for part in pairs(cache) do
+                    if part.Parent then
+                        local target = ((part.Position - pos).Magnitude > CULL_DIST) and 1 or 0
+                        if part.LocalTransparencyModifier ~= target then
+                            part.LocalTransparencyModifier = target
+                        end
+                    else
+                        cache[part] = nil
+                    end
+                    n += 1
+                    if n % 400 == 0 then task.wait() end
+                end
+            end
+            task.wait(0.5)
+        end
+    end)
+
+    -- 3) Ocultar jugadores lejanos
+    task.spawn(function()
+        while true do
+            local cam = Workspace.CurrentCamera
+            if cam then
+                for _, p in ipairs(Players:GetPlayers()) do
+                    local char = p.Character
+                    if p ~= player and char then
+                        local root = char:FindFirstChild("HumanoidRootPart")
+                        if root then
+                            local far = (root.Position - cam.CFrame.Position).Magnitude > PLAYER_CULL_DIST
+                            for _, d in ipairs(char:GetDescendants()) do
+                                if d:IsA("BasePart") then
+                                    d.LocalTransparencyModifier = far and 1 or 0
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(1)
+        end
+    end)
+end
+
+-- ========= CONTADOR DE FPS =========
+local function showFPS(parent)
+    local g = Instance.new("ScreenGui")
+    g.Name = "FPSCounter"
+    g.ResetOnSpawn = false
+    g.Parent = parent
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(0, 90, 0, 24)
+    l.Position = UDim2.new(0, 8, 0, 8)
+    l.BackgroundColor3 = Color3.new(0, 0, 0)
+    l.BackgroundTransparency = 0.4
+    l.TextColor3 = Color3.fromRGB(80, 255, 120)
+    l.Font = Enum.Font.GothamBold
+    l.TextSize = 14
+    l.Text = "FPS: --"
+    l.BorderSizePixel = 0
+    l.Parent = g
+    local frames, last = 0, os.clock()
+    RunService.RenderStepped:Connect(function()
+        frames += 1
+        local now = os.clock()
+        if now - last >= 0.5 then
+            l.Text = "FPS: " .. math.floor(frames / (now - last))
+            frames, last = 0, now
+        end
+    end)
+end
+
+-- ========= MENU =========
+local parent = (gethui and gethui()) or player:WaitForChild("PlayerGui")
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "FPSBoosterMenu"
+gui.ResetOnSpawn = false
+gui.Parent = parent
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 260, 0, 250)
+frame.Position = UDim2.new(0.5, -130, 0.5, -125)
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 40)
+title.BackgroundTransparency = 1
+title.Text = "FPS Booster v3"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.Parent = frame
+
+local function makeButton(text, y, color, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -30, 0, 44)
+    b.Position = UDim2.new(0, 15, 0, y)
+    b.BackgroundColor3 = color
+    b.Text = text
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamMedium
+    b.TextSize = 15
+    b.BorderSizePixel = 0
+    b.Parent = frame
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    b.MouseButton1Click:Connect(function()
+        callback()
+        showFPS(parent)
+        gui:Destroy()
+    end)
+end
+
+makeButton("Leve (sin bajar calidad)", 45, Color3.fromRGB(46, 160, 90), lightMode)
+makeButton("Mega patata (FPS maximos)", 97, Color3.fromRGB(200, 80, 50), potatoMode)
+makeButton("ULTRA (extremo)", 149, Color3.fromRGB(150, 40, 160), ultraMode)
+
+local close = Instance.new("TextButton")
+close.Size = UDim2.new(1, -30, 0, 30)
+close.Position = UDim2.new(0, 15, 0, 207)
+close.BackgroundTransparency = 1
+close.Text = "Cancelar"
+close.TextColor3 = Color3.fromRGB(170, 170, 170)
+close.Font = Enum.Font.Gotham
+close.TextSize = 14
+close.Parent = frame
+close.MouseButton1Click:Connect(function()
+    if getgenv then getgenv().FPSBoosterLoaded = false end
+    gui:Destroy()
+end)

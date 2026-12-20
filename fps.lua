@@ -1,4 +1,4 @@
---[[ FPS Booster v3 - Leve / Mega patata / ULTRA
+--[[ FPS Booster v4 - Leve / Mega patata / ULTRA
      Solo cambia cosas visuales en TU cliente. No da ventajas en el juego. ]]
 
 if getgenv and getgenv().FPSBoosterLoaded then return end
@@ -13,10 +13,54 @@ local player = Players.LocalPlayer
 -- ========= Utilidades =========
 local function safe(f, ...) return pcall(f, ...) end
 
+-- Palabras que identifican monstruos por nombre (podes agregar las que quieras)
+local MONSTER_WORDS = {
+    "monster", "enemy", "entity", "killer", "zombie", "boss", "creature",
+    "ghost", "demon", "stalker", "beast", "chaser", "anomaly", "animatronic",
+    "monstruo", "enemigo", "criatura", "fantasma",
+}
+
+local function nameLooksLikeMonster(name)
+    name = string.lower(name)
+    for _, w in ipairs(MONSTER_WORDS) do
+        if string.find(name, w, 1, true) then return true end
+    end
+    return false
+end
+
+local rigCache = setmetatable({}, { __mode = "k" })
+local notRigUntil = setmetatable({}, { __mode = "k" })
+local scanned = setmetatable({}, { __mode = "k" })
+
+-- Un modelo "vivo" = personaje, NPC, monstruo o cualquier cosa con animaciones
+local function isLivingRig(m)
+    if rigCache[m] then return true end
+    local untilT = notRigUntil[m]
+    if untilT and os.clock() < untilT then return false end
+
+    if m:FindFirstChildOfClass("Humanoid") or m:FindFirstChildOfClass("AnimationController")
+        or m:FindFirstChildOfClass("Animator") or nameLooksLikeMonster(m.Name) then
+        rigCache[m] = true
+        return true
+    end
+
+    if not scanned[m] then
+        scanned[m] = true
+        if m:FindFirstChildWhichIsA("Motor6D", true) and #m:GetDescendants() < 300 then
+            rigCache[m] = true
+            return true
+        end
+    end
+
+    notRigUntil[m] = os.clock() + 10
+    return false
+end
+
+-- true si el objeto es parte de un personaje, NPC o monstruo (no se toca)
 local function inCharacter(inst)
     local m = inst:FindFirstAncestorWhichIsA("Model")
     while m do
-        if m:FindFirstChildOfClass("Humanoid") then return true end
+        if isLivingRig(m) then return true end
         m = m:FindFirstAncestorWhichIsA("Model")
     end
     return false
@@ -93,6 +137,130 @@ local function lightMode()
             t.WaterTransparency = 1
         end)
     end
+end
+
+-- ========= MARCA BLANCA DE MONSTRUOS =========
+local markMonsters = true
+local tracked = {}
+local trackedCount = 0
+local MAX_MARKS = 25 -- Roblox solo dibuja ~31 Highlights a la vez
+
+local function espParent()
+    local ok, p = pcall(function()
+        return (gethui and gethui()) or game:GetService("CoreGui")
+    end)
+    if ok and p then return p end
+    return player:WaitForChild("PlayerGui")
+end
+
+local function unmark(model)
+    local t = tracked[model]
+    if not t then return end
+    tracked[model] = nil
+    trackedCount -= 1
+    if t.hl then safe(t.hl.Destroy, t.hl) end
+    if t.bb then safe(t.bb.Destroy, t.bb) end
+    if t.conn then t.conn:Disconnect() end
+end
+
+local function markModel(model)
+    if tracked[model] or trackedCount >= MAX_MARKS then return end
+    if Players:GetPlayerFromCharacter(model) then return end
+    -- si ya esta marcado un modelo padre, no duplicar
+    local a = model.Parent
+    while a do
+        if tracked[a] then return end
+        a = a.Parent
+    end
+
+    local container = espParent()
+
+    local hl = Instance.new("Highlight")
+    hl.Name = "FPSB_Mark"
+    hl.Adornee = model
+    hl.FillColor = Color3.new(1, 1, 1)
+    hl.FillTransparency = 0.55
+    hl.OutlineColor = Color3.new(1, 1, 1)
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = container
+
+    local root = model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChildWhichIsA("BasePart", true)
+    local bb, label
+    if root then
+        bb = Instance.new("BillboardGui")
+        bb.Name = "FPSB_Mark"
+        bb.Adornee = root
+        bb.AlwaysOnTop = true
+        bb.Size = UDim2.new(0, 140, 0, 36)
+        bb.StudsOffset = Vector3.new(0, 4, 0)
+        bb.MaxDistance = math.huge
+        bb.ResetOnSpawn = false
+        bb.Parent = container
+
+        label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, 0, 1, 0)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = Color3.new(1, 1, 1)
+        label.TextStrokeTransparency = 0
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 14
+        label.Text = model.Name
+        label.Parent = bb
+    end
+
+    local conn = model.AncestryChanged:Connect(function()
+        if not model:IsDescendantOf(Workspace) then unmark(model) end
+    end)
+
+    tracked[model] = { hl = hl, bb = bb, label = label, conn = conn }
+    trackedCount += 1
+end
+
+local function considerMark(v)
+    if v:IsA("Humanoid") or v:IsA("AnimationController") then
+        local m = v.Parent
+        if m and m:IsA("Model") then markModel(m) end
+    elseif v:IsA("Model") and nameLooksLikeMonster(v.Name) then
+        markModel(v)
+    end
+end
+
+local marksStarted = false
+local function startMonsterMarks()
+    if marksStarted then return end
+    marksStarted = true
+
+    task.spawn(function()
+        local n = 0
+        for _, v in ipairs(Workspace:GetDescendants()) do
+            safe(considerMark, v)
+            n += 1
+            if n % 300 == 0 then task.wait() end
+        end
+    end)
+    Workspace.DescendantAdded:Connect(function(v)
+        task.defer(function() safe(considerMark, v) end)
+    end)
+
+    -- actualiza el cartel con nombre y distancia
+    task.spawn(function()
+        while true do
+            local cam = Workspace.CurrentCamera
+            if cam then
+                for model, t in pairs(tracked) do
+                    if t.label then
+                        safe(function()
+                            local d = (model:GetPivot().Position - cam.CFrame.Position).Magnitude
+                            t.label.Text = model.Name .. " [" .. math.floor(d) .. "m]"
+                        end)
+                    end
+                end
+            end
+            task.wait(0.3)
+        end
+    end)
 end
 
 -- ========= MODO MEGA PATATA =========
@@ -213,6 +381,8 @@ local function potatoMode()
     Players.PlayerAdded:Connect(function(p)
         p.CharacterAdded:Connect(stripOtherPlayer)
     end)
+
+    if markMonsters then startMonsterMarks() end
 end
 
 -- ========= MODO ULTRA (extremo) =========
@@ -350,8 +520,8 @@ gui.ResetOnSpawn = false
 gui.Parent = parent
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 260, 0, 250)
-frame.Position = UDim2.new(0.5, -130, 0.5, -125)
+frame.Size = UDim2.new(0, 260, 0, 280)
+frame.Position = UDim2.new(0.5, -130, 0.5, -140)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 frame.BorderSizePixel = 0
 frame.Parent = gui
@@ -360,7 +530,7 @@ Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, 0, 0, 40)
 title.BackgroundTransparency = 1
-title.Text = "FPS Booster v3"
+title.Text = "FPS Booster v4"
 title.TextColor3 = Color3.new(1, 1, 1)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 18
@@ -377,28 +547,4 @@ local function makeButton(text, y, color, callback)
     b.TextSize = 15
     b.BorderSizePixel = 0
     b.Parent = frame
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-    b.MouseButton1Click:Connect(function()
-        callback()
-        showFPS(parent)
-        gui:Destroy()
-    end)
-end
-
-makeButton("Leve (sin bajar calidad)", 45, Color3.fromRGB(46, 160, 90), lightMode)
-makeButton("Mega patata (FPS maximos)", 97, Color3.fromRGB(200, 80, 50), potatoMode)
-makeButton("ULTRA (extremo)", 149, Color3.fromRGB(150, 40, 160), ultraMode)
-
-local close = Instance.new("TextButton")
-close.Size = UDim2.new(1, -30, 0, 30)
-close.Position = UDim2.new(0, 15, 0, 207)
-close.BackgroundTransparency = 1
-close.Text = "Cancelar"
-close.TextColor3 = Color3.fromRGB(170, 170, 170)
-close.Font = Enum.Font.Gotham
-close.TextSize = 14
-close.Parent = frame
-close.MouseButton1Click:Connect(function()
-    if getgenv then getgenv().FPSBoosterLoaded = false end
-    gui:Destroy()
-end)
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0,
